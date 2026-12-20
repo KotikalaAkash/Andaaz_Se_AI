@@ -1,0 +1,12 @@
+{
+  "dataset_version": "1.0.0",
+  "cases": [
+    {
+      "id": "telugu_chicken_curry_01",
+      "language": "te",
+      "expected_ingredients": ["Chicken", "Salt"],
+      "vague_expressions": ["కొంచెం"],
+      "fixture": "evals/fixtures/sample_recipe.json"
+    }
+  ]
+}

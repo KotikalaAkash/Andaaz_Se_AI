@@ -1,0 +1,17 @@
+{
+  "dataset_version": "1.0.0",
+  "prompt_version": "v1.1-multilingual",
+  "provider": "offline-fixture",
+  "timestamp": "2026-12-20T12:47:49.818144+00:00",
+  "all_passed": true,
+  "results": [
+    {
+      "case_id": "telugu_chicken_curry_01",
+      "schema_valid": true,
+      "ingredient_recall": 1.0,
+      "temporal_ordering_valid": true,
+      "vague_quantities_preserved": true,
+      "passed": true
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "title": "Traditional Chicken Curry",
+  "description": "Home-style chicken curry grounded in audio evidence.",
+  "cuisine_or_language": "Telugu",
+  "ingredients": [
+    {
+      "name": "Chicken",
+      "quantity": "1",
+      "unit": "kg",
+      "original_expression": "1 kg",
+      "is_unspecified": false,
+      "notes": null
+    },
+    {
+      "name": "Salt",
+      "quantity": null,
+      "unit": null,
+      "original_expression": "కొంచెం",
+      "is_unspecified": true,
+      "notes": null
+    }
+  ],
+  "steps": [
+    {
+      "step_number": 1,
+      "instruction": "Marinate chicken with salt and spices.",
+      "estimated_stage": "Preparation",
+      "visual_cue": null,
+      "timestamps": [5.0, 12.0],
+      "evidence_sources": ["audio"],
+      "confidence": "medium",
+      "ambiguity": null
+    }
+  ],
+  "uncertainties": {
+    "missing_quantities": ["Salt: 'కొంచెం'"],
+    "ambiguous_instructions": [],
+    "unsupported_visual_claims": [],
+    "clarification_questions": []
+  },
+  "ai_suggestions": []
+}

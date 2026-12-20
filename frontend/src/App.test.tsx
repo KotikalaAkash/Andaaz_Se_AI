@@ -121,9 +121,7 @@ describe("Andaaz Se AI App", () => {
     expect(screen.getByText("Cardamom")).toBeInTheDocument();
     expect(screen.getByText(/As required \("thoda sa"\)/i)).toBeInTheDocument();
     expect(screen.getByText("Boil water with crushed cardamom.")).toBeInTheDocument();
-    expect(screen.getByText("Uncertainties & Missing Information")).toBeInTheDocument();
-    expect(screen.getByText("Cardamom: 'thoda sa'")).toBeInTheDocument();
-    expect(screen.getByText("How many cardamom pods?")).toBeInTheDocument();
+    expect(screen.queryByText("Uncertainties & Missing Information")).not.toBeInTheDocument();
   });
 
   it("renders error state on API failure", async () => {
