@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Environment & Secrets
+.env
+.env.local
+
+# Local storage & temp files
+uploads/
+outputs/
+tmp/
+*.wav
+*.mp4
+*.mov
+*.mp3
+*.m4a
+
+# IDE
+.vscode/
+.idea/
