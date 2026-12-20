@@ -281,11 +281,12 @@ def analyze_frames(
 
     providers = provider_priority or ["openrouter", "gemini"]
     errors: list[str] = []
+    t_total_start = time.perf_counter()
 
     for provider in providers:
         try:
             if provider == "openrouter":
-                return _analyze_frames_openrouter(
+                res = _analyze_frames_openrouter(
                     frames=frames,
                     base_url=base_url,
                     api_key=api_key,
@@ -293,8 +294,10 @@ def analyze_frames(
                     timeout_seconds=timeout_seconds,
                     client=client,
                 )
+                logger.info("vision_total_latency=%.2fs provider=openrouter frames=%d", time.perf_counter() - t_total_start, len(frames))
+                return res
             if provider == "gemini":
-                return _analyze_frames_gemini(
+                res = _analyze_frames_gemini(
                     frames=frames,
                     api_key=gemini_api_key,
                     model=gemini_model,
@@ -302,8 +305,11 @@ def analyze_frames(
                     gemini_client=gemini_client,
                     verify_models=verify_models,
                 )
+                logger.info("vision_total_latency=%.2fs provider=gemini frames=%d", time.perf_counter() - t_total_start, len(frames))
+                return res
         except VisionAnalysisError as exc:
             logger.warning("Vision provider '%s' failed: %s", provider, exc)
             errors.append(f"{provider}: {exc}")
 
+    logger.warning("vision_total_latency=%.2fs status=all_failed", time.perf_counter() - t_total_start)
     raise VisionAnalysisError("All configured vision providers failed (" + "; ".join(errors) + ")")

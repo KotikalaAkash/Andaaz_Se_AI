@@ -1,10 +1,13 @@
 """Speech transcription service using Faster-Whisper."""
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional
 
 from app.schemas import TranscriptSegment
+
+logger = logging.getLogger("andaaz_se_ai.transcription")
 
 
 class TranscriptionError(Exception):
@@ -20,6 +23,7 @@ class TranscriptionResult:
     language_probability: Optional[float] = None
     transcript_original: str = ""
     transcription_duration_seconds: Optional[float] = None
+    vad_fallback_used: bool = False
 
 
 class WhisperTranscriber:
@@ -81,6 +85,31 @@ class WhisperTranscriber:
                         )
                     )
 
+            vad_fallback_used = False
+            if vad_filter and not segments:
+                logger.warning("VAD removed all speech segments; retrying transcription with vad_filter=False.")
+                vad_fallback_used = True
+                try:
+                    raw_segments, info = model.transcribe(
+                        str(audio_path),
+                        beam_size=5,
+                        language=language,
+                        task="transcribe",
+                        vad_filter=False,
+                    )
+                except TypeError:
+                    raw_segments, info = model.transcribe(str(audio_path), beam_size=5)
+                for seg in raw_segments:
+                    text = (seg.text or "").strip()
+                    if text:
+                        segments.append(
+                            TranscriptSegment(
+                                start=round(float(seg.start), 2),
+                                end=round(float(seg.end), 2),
+                                text=text,
+                            )
+                        )
+
             detected_lang = getattr(info, "language", None)
             lang_prob = getattr(info, "language_probability", None)
             duration = getattr(info, "duration", None)
@@ -92,6 +121,7 @@ class WhisperTranscriber:
                 language_probability=round(float(lang_prob), 4) if lang_prob is not None else None,
                 transcript_original=transcript_original,
                 transcription_duration_seconds=round(float(duration), 2) if duration is not None else None,
+                vad_fallback_used=vad_fallback_used,
             )
         except Exception as exc:
             raise TranscriptionError(f"Speech transcription failed: {exc}") from exc

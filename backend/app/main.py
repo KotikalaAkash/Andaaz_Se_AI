@@ -23,6 +23,8 @@ from app.media import (
 )
 from app.recipe_generator import RecipeGenerationError, generate_recipe
 from app.pdf_generator import generate_recipe_pdf
+from app.aws_transcribe import AmazonTranscribeService, TranscribeServiceError
+from app.strands_agent import synthesize_recipe_with_strands
 from app.schemas import (
     ErrorResponse,
     HealthResponse,
@@ -146,18 +148,56 @@ async def process_recipe(
         transcript_original = ""
         transcription_duration_seconds: Optional[float] = None
 
+        storage = get_storage_adapter(settings)
+        recording_key: Optional[str] = None
+        try:
+            recording_key = storage.save_recording(job_id, filename, input_path)
+        except StorageError as exc:
+            logger.warning("Job %s pre-upload storage warning: %s", job_id, exc)
+            warnings.append(f"Storage upload failed: {exc}")
+
         if media_info.has_audio:
-            wav_path = tmp_path / "audio_16k_mono.wav"
-            try:
-                extract_audio_to_wav(input_path, wav_path)
-                transcription = transcriber.transcribe(wav_path)
-                transcript_segments = transcription.segments
-                detected_language = transcription.detected_language
-                language_probability = transcription.language_probability
-                transcript_original = transcription.transcript_original
-                transcription_duration_seconds = transcription.transcription_duration_seconds
-            except (MediaProcessingError, TranscriptionError) as exc:
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            transcribed = False
+            if (
+                settings.enable_aws_transcribe
+                and settings.storage_backend.lower() == "s3"
+                and recording_key
+            ):
+                s3_uri = storage.get_s3_uri(recording_key)
+                if s3_uri:
+                    try:
+                        transcribe_svc = AmazonTranscribeService(region=settings.aws_region)
+                        output_key = f"{settings.s3_output_prefix.strip('/')}/transcripts/"
+                        transcription, raw_transcribe = transcribe_svc.transcribe_s3_media(
+                            job_id=job_id,
+                            s3_uri=s3_uri,
+                            media_format=ext,
+                            output_bucket=settings.effective_s3_bucket,
+                            output_key=output_key,
+                        )
+                        storage.save_transcript(job_id, raw_transcribe)
+                        transcript_segments = transcription.segments
+                        detected_language = transcription.detected_language
+                        language_probability = transcription.language_probability
+                        transcript_original = transcription.transcript_original
+                        transcription_duration_seconds = transcription.transcription_duration_seconds
+                        transcribed = True
+                    except (TranscribeServiceError, StorageError) as exc:
+                        logger.warning("Job %s Amazon Transcribe fallback to Whisper: %s", job_id, exc)
+                        warnings.append("Amazon Transcribe unavailable; used Faster-Whisper fallback.")
+
+            if not transcribed:
+                wav_path = tmp_path / "audio_16k_mono.wav"
+                try:
+                    extract_audio_to_wav(input_path, wav_path)
+                    transcription = transcriber.transcribe(wav_path)
+                    transcript_segments = transcription.segments
+                    detected_language = transcription.detected_language
+                    language_probability = transcription.language_probability
+                    transcript_original = transcription.transcript_original
+                    transcription_duration_seconds = transcription.transcription_duration_seconds
+                except (MediaProcessingError, TranscriptionError) as exc:
+                    raise HTTPException(status_code=500, detail=str(exc)) from exc
         else:
             warnings.append("Video has no audio stream; proceeding with visual analysis only.")
 
@@ -193,20 +233,35 @@ async def process_recipe(
             visual_observations=visual_observations,
         )
 
-        try:
-            recipe = generate_recipe(
-                transcript_segments=transcript_segments,
-                visual_observations=visual_observations,
-                evidence_references=evidence_references,
-                base_url=settings.openai_compatible_base_url,
-                api_key=settings.effective_openrouter_api_key,
-                model=settings.effective_openrouter_recipe_model,
-                gemini_api_key=settings.gemini_api_key,
-                gemini_model=settings.gemini_recipe_model,
-                provider_priority=settings.recipe_provider_priority_list,
-            )
-        except RecipeGenerationError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        recipe = None
+        if settings.effective_openrouter_api_key and settings.effective_openrouter_recipe_model:
+            try:
+                recipe = synthesize_recipe_with_strands(
+                    transcript_segments=transcript_segments,
+                    visual_observations=visual_observations,
+                    evidence_references=evidence_references,
+                    api_key=settings.effective_openrouter_api_key,
+                    model_id=settings.effective_openrouter_recipe_model,
+                    base_url=settings.openai_compatible_base_url,
+                )
+            except RecipeGenerationError as exc:
+                logger.warning("Job %s Strands fallback to direct recipe generator: %s", job_id, exc)
+
+        if recipe is None:
+            try:
+                recipe = generate_recipe(
+                    transcript_segments=transcript_segments,
+                    visual_observations=visual_observations,
+                    evidence_references=evidence_references,
+                    base_url=settings.openai_compatible_base_url,
+                    api_key=settings.effective_openrouter_api_key,
+                    model=settings.effective_openrouter_recipe_model,
+                    gemini_api_key=settings.gemini_api_key,
+                    gemini_model=settings.gemini_recipe_model,
+                    provider_priority=settings.recipe_provider_priority_list,
+                )
+            except RecipeGenerationError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         metadata = ProcessingMetadata(
             job_id=job_id,
@@ -235,8 +290,8 @@ async def process_recipe(
         )
 
         try:
-            storage = get_storage_adapter(settings)
-            recording_key = storage.save_recording(job_id, filename, input_path)
+            if not recording_key:
+                recording_key = storage.save_recording(job_id, filename, input_path)
             response.metadata.recording_key = recording_key
             pdf_path = tmp_path / f"recipe_{job_id}.pdf"
             generate_recipe_pdf(response=response, frames=frames, output_path=pdf_path)

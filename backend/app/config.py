@@ -37,8 +37,12 @@ class Settings(BaseSettings):
 
     storage_backend: str = "local"
     local_storage_dir: str = "./uploads"
-    aws_region: str = "us-east-1"
+    aws_region: str = "ap-southeast-2"
+    s3_bucket_name: str = ""
     s3_bucket: str = ""
+    s3_input_prefix: str = "uploads/"
+    s3_output_prefix: str = "results/"
+    enable_aws_transcribe: bool = False
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
@@ -85,6 +89,10 @@ class Settings(BaseSettings):
         if self.gemini_vision_model and self.gemini_vision_model not in models:
             models.insert(0, self.gemini_vision_model)
         return models
+
+    @property
+    def effective_s3_bucket(self) -> str:
+        return self.s3_bucket_name or self.s3_bucket
 
     @property
     def effective_openrouter_api_key(self) -> str:

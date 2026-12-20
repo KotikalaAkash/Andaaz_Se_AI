@@ -327,7 +327,7 @@ def test_s3_storage_mocked(tmp_path: Path) -> None:
     rec_key = adapter.save_recording("job123", "rec.mp3", rec_file)
     res_key = adapter.save_result("job123", {"title": "Test"})
 
-    assert rec_key == "recordings/job123/rec.mp3"
+    assert rec_key == "uploads/job123/rec.mp3"
     assert res_key == "results/job123/recipe.json"
     mock_s3.upload_file.assert_called_once()
     mock_s3.put_object.assert_called_once()
@@ -835,4 +835,168 @@ def test_automatic_pdf_generation_and_download(client: TestClient) -> None:
     assert pdf_resp.status_code == 200
     assert pdf_resp.headers["content-type"] == "application/pdf"
     assert pdf_resp.content.startswith(b"%PDF-")
+
+
+def test_vad_empty_output_retries_without_vad(tmp_path: Path) -> None:
+    wav_file = tmp_path / "quiet.wav"
+    wav_file.write_bytes(b"RIFF")
+    fake_model = MagicMock()
+    fake_model.transcribe.side_effect = [
+        (iter([]), SimpleNamespace(language="en", language_probability=0.33, duration=9.7)),
+        (
+            iter([SimpleNamespace(start=0.5, end=4.0, text="Add salt and stir.")]),
+            SimpleNamespace(language="en", language_probability=0.85, duration=9.7),
+        ),
+    ]
+    transcriber = WhisperTranscriber(model=fake_model)
+    result = transcriber.transcribe(wav_file)
+
+    assert result.vad_fallback_used is True
+    assert len(result.segments) == 1
+    assert result.segments[0].text == "Add salt and stir."
+    assert fake_model.transcribe.call_count == 2
+    assert fake_model.transcribe.call_args_list[0].kwargs["vad_filter"] is True
+    assert fake_model.transcribe.call_args_list[1].kwargs["vad_filter"] is False
+
+
+def test_s3_storage_prefixes_and_transcript(tmp_path: Path) -> None:
+    mock_s3 = MagicMock()
+    adapter = S3StorageAdapter(
+        bucket="andaaz-bucket",
+        region="ap-southeast-2",
+        input_prefix="uploads/",
+        output_prefix="results/",
+        client=mock_s3,
+    )
+    rec = tmp_path / "clip.mp3"
+    rec.write_bytes(b"mp3")
+    rec_key = adapter.save_recording("j1", "clip.mp3", rec)
+    tr_key = adapter.save_transcript("j1", {"results": {}})
+
+    assert rec_key == "uploads/j1/clip.mp3"
+    assert tr_key == "results/j1/transcript.json"
+    assert adapter.get_s3_uri(rec_key) == "s3://andaaz-bucket/uploads/j1/clip.mp3"
+
+
+def test_amazon_transcribe_success_and_failure() -> None:
+    from app.aws_transcribe import AmazonTranscribeService, TranscribeServiceError
+
+    mock_client = MagicMock()
+    mock_client.get_transcription_job.side_effect = [
+        {"TranscriptionJob": {"TranscriptionJobStatus": "IN_PROGRESS"}},
+        {
+            "TranscriptionJob": {
+                "TranscriptionJobStatus": "COMPLETED",
+                "LanguageCode": "te-IN",
+                "IdentifiedLanguageScore": 0.94,
+                "Transcript": {"TranscriptFileUri": "https://s3.example.com/tr.json"},
+            }
+        },
+    ]
+    mock_http = MagicMock()
+    mock_http.get.return_value = MagicMock(
+        json=lambda: {
+            "results": {
+                "items": [
+                    {"type": "pronunciation", "start_time": "0.5", "end_time": "1.2", "alternatives": [{"content": "Add"}]},
+                    {"type": "pronunciation", "start_time": "1.3", "end_time": "1.8", "alternatives": [{"content": "salt"}]},
+                    {"type": "punctuation", "alternatives": [{"content": "."}]},
+                ]
+            }
+        }
+    )
+
+    svc = AmazonTranscribeService(
+        region="ap-southeast-2",
+        transcribe_client=mock_client,
+        http_client=mock_http,
+        sleep_fn=lambda _: None,
+    )
+    res, raw = svc.transcribe_s3_media("job1", "s3://b/u/clip.mp3", ".mp3")
+    assert res.detected_language == "te-IN"
+    assert res.segments[0].text == "Add salt."
+
+    mock_fail = MagicMock()
+    mock_fail.get_transcription_job.return_value = {
+        "TranscriptionJob": {"TranscriptionJobStatus": "FAILED", "FailureReason": "Bad audio"}
+    }
+    svc_fail = AmazonTranscribeService(transcribe_client=mock_fail, sleep_fn=lambda _: None)
+    with pytest.raises(TranscribeServiceError, match="Bad audio"):
+        svc_fail.transcribe_s3_media("job2", "s3://b/u/clip.mp3", ".mp3")
+
+
+def test_strands_agent_structured_recipe_output() -> None:
+    from app.strands_agent import synthesize_recipe_with_strands
+
+    fake_agent = MagicMock(return_value=json.dumps(_valid_recipe_dict()))
+    recipe = synthesize_recipe_with_strands(
+        transcript_segments=[TranscriptSegment(start=1.0, end=3.0, text="Add salt")],
+        visual_observations=[],
+        evidence_references=[],
+        api_key="or-key",
+        model_id="or-model",
+        agent_instance=fake_agent,
+    )
+    assert recipe.title == "Grandmother's Jeera Aloo"
+    fake_agent.assert_called_once()
+
+
+def test_amazon_transcribe_s3_output_and_pause_segmentation() -> None:
+    from botocore.exceptions import ClientError
+    from app.aws_transcribe import AmazonTranscribeService, TranscribeServiceError
+
+    mock_transcribe = MagicMock()
+    mock_transcribe.start_transcription_job.side_effect = ClientError(
+        {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
+        "StartTranscriptionJob",
+    )
+    mock_transcribe.get_transcription_job.return_value = {
+        "TranscriptionJob": {
+            "TranscriptionJobStatus": "COMPLETED",
+            "LanguageCode": "hi-IN",
+            "IdentifiedLanguageScore": 0.91,
+        }
+    }
+    transcript_payload = {
+        "results": {
+            "items": [
+                {"type": "pronunciation", "start_time": "0.5", "end_time": "1.0", "alternatives": [{"content": "Heat"}]},
+                {"type": "pronunciation", "start_time": "1.1", "end_time": "1.5", "alternatives": [{"content": "oil"}]},
+                {"type": "pronunciation", "start_time": "4.0", "end_time": "4.5", "alternatives": [{"content": "Add"}]},
+                {"type": "pronunciation", "start_time": "4.6", "end_time": "5.0", "alternatives": [{"content": "cumin"}]},
+            ]
+        }
+    }
+    mock_s3 = MagicMock()
+    mock_s3.get_object.return_value = {
+        "Body": MagicMock(read=lambda: json.dumps(transcript_payload).encode("utf-8"))
+    }
+
+    svc = AmazonTranscribeService(
+        region="ap-southeast-2",
+        transcribe_client=mock_transcribe,
+        s3_client=mock_s3,
+        sleep_fn=lambda _: None,
+    )
+    res, _ = svc.transcribe_s3_media(
+        "job_dup",
+        "s3://b/uploads/job_dup/a.mp3",
+        ".mp3",
+        output_bucket="b",
+        output_key="results/transcripts/",
+    )
+    assert res.detected_language == "hi-IN"
+    assert len(res.segments) == 2
+    assert res.segments[0].text == "Heat oil"
+    assert res.segments[1].text == "Add cumin"
+    mock_transcribe.start_transcription_job.assert_called_once()
+    _, start_kw = mock_transcribe.start_transcription_job.call_args
+    assert start_kw["OutputBucketName"] == "b"
+    assert start_kw["OutputKey"] == "results/transcripts/"
+    mock_s3.get_object.assert_called_once_with(
+        Bucket="b", Key="results/transcripts/andaaz-job_dup.json"
+    )
+
+    with pytest.raises(TranscribeServiceError, match="Unsupported media format"):
+        svc.transcribe_s3_media("job_bad", "s3://b/u/a.xyz", ".xyz")
 
